@@ -1,0 +1,7 @@
+{
+  "name": "Solar Gesture Control",
+  "description": "Navigate the solar system using hand gestures. Open palm to cycle planets, fist to zoom/speed up, peace sign to reset.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
