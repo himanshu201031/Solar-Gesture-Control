@@ -1,4 +1,3 @@
-
 import React, { useEffect, useRef, useState } from 'react';
 
 // Define minimal types locally since we aren't importing the module
@@ -10,6 +9,9 @@ interface Results {
 declare global {
   interface Window {
     Hands: any;
+    drawConnectors: any;
+    drawLandmarks: any;
+    HAND_CONNECTIONS: any;
   }
 }
 
@@ -19,6 +21,7 @@ interface GestureCamProps {
 
 export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [loading, setLoading] = useState(true);
   const lastGestureTimeRef = useRef<number>(0);
   const gestureCooldown = 1000; 
@@ -75,6 +78,7 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
         
         videoRef.current.onloadeddata = () => {
           if (videoRef.current && mounted) {
+            // Wait a tick to ensure dimensions are ready
             videoRef.current.play().catch(e => console.warn("Video play error:", e));
             setLoading(false);
             requestRef.current = requestAnimationFrame(predictLoop);
@@ -139,6 +143,46 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
   };
 
   const onResults = (results: Results) => {
+    // 1. Draw Visual Feedback
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    
+    if (canvas && video) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        
+        ctx.save();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // Note: The video and canvas are both flipped via CSS transform. 
+        // We draw normally here, and CSS handles the mirror effect for the user.
+        
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+          for (const landmarks of results.multiHandLandmarks) {
+            // Draw connectors
+            if (window.drawConnectors && window.HAND_CONNECTIONS) {
+              window.drawConnectors(ctx, landmarks, window.HAND_CONNECTIONS, {
+                color: '#00FF00',
+                lineWidth: 5
+              });
+            }
+            // Draw landmarks
+            if (window.drawLandmarks) {
+              window.drawLandmarks(ctx, landmarks, {
+                color: '#FF0000',
+                lineWidth: 2,
+                radius: 4 // Slightly larger radius for visibility
+              });
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 2. Logic Detection
     if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
       gestureBuffer.current = []; // Clear buffer on no hands
       onGestureDetected('None');
@@ -157,10 +201,6 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
         onGestureDetected(finalGesture);
         lastGestureTimeRef.current = now;
       } else if (finalGesture === 'Closed Fist' || finalGesture === 'Peace Sign') {
-        // Allow continuous detection for held states like Zoom if needed, 
-        // but for now we rely on the App.tsx state toggles.
-        // If we want re-triggering, we can remove the else check.
-        // Currently App.tsx handles state transitions, so continuous firing is okay but we limit it slightly.
          onGestureDetected(finalGesture);
       }
     } else {
@@ -169,21 +209,8 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
   };
 
   const detectGesture = (landmarks: any[]): string => {
-    // Landmarks: 0=Wrist
-    // Thumb: 1=CMC, 2=MCP, 3=IP, 4=Tip
-    // Index: 5=MCP, 6=PIP, 7=DIP, 8=Tip
-    // Middle: 9-12
-    // Ring: 13-16
-    // Pinky: 17-20
-
     const isFingerExtended = (tipIdx: number, pipIdx: number) => {
-      // In MediaPipe (normalized), Y increases downwards.
-      // So Tip.y < Pip.y means the finger is pointing UP.
       return landmarks[tipIdx].y < landmarks[pipIdx].y;
-    };
-
-    const isFingerCurled = (tipIdx: number, mcpIdx: number) => {
-      return landmarks[tipIdx].y > landmarks[mcpIdx].y;
     };
 
     const indexUp = isFingerExtended(8, 6);
@@ -191,39 +218,24 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
     const ringUp = isFingerExtended(16, 14);
     const pinkyUp = isFingerExtended(20, 18);
     
-    // Thumb Analysis
     const thumbTip = landmarks[4];
     const thumbIP = landmarks[3];
     const thumbMCP = landmarks[2];
-    const indexMCP = landmarks[5]; // Reference point for width
+    const indexMCP = landmarks[5]; 
 
-    // Vertical Check: Tip is higher than IP, IP higher than MCP
     const thumbIsVertical = thumbTip.y < thumbIP.y && thumbIP.y < thumbMCP.y;
     
-    // Proximity/Extension Check (Key for differentiating Fist vs Thumbs Up)
-    // Calculate distance between Thumb Tip and Index MCP
     const dist = (p1: any, p2: any) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
-    
-    // Determine scale of hand to make threshold relative
-    const handScale = dist(landmarks[0], indexMCP); // Wrist to Index MCP
-    
+    const handScale = dist(landmarks[0], indexMCP); 
     const thumbIndexDist = dist(thumbTip, indexMCP);
-    
-    // If thumb tip is very far from index knuckle, it is extended OUT (Thumbs Up).
-    // If it is close, it is tucked or resting on fist (Closed Fist).
     const isThumbExtendedOut = thumbIndexDist > (handScale * 0.4); 
 
     // 1. Thumbs Up (Previous Planet)
-    // Thumb vertical AND extended away from hand. Fingers curled.
     if (thumbIsVertical && isThumbExtendedOut && !indexUp && !middleUp && !ringUp && !pinkyUp) {
       return 'Thumbs Up';
     }
 
     // 2. Closed Fist (Zoom)
-    // No fingers up. 
-    // Thumb logic: 
-    // - EITHER not vertical 
-    // - OR vertical but tucked in tight (not extended out)
     if (!indexUp && !middleUp && !ringUp && !pinkyUp) {
        if (!thumbIsVertical || !isThumbExtendedOut) {
          return 'Closed Fist';
@@ -231,13 +243,11 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
     }
 
     // 3. Peace Sign (Reset)
-    // Index and Middle UP. Ring and Pinky DOWN.
     if (indexUp && middleUp && !ringUp && !pinkyUp) {
       return 'Peace Sign';
     }
 
     // 4. Open Palm (Next Planet)
-    // All 4 fingers up.
     if (indexUp && middleUp && ringUp && pinkyUp) {
       return 'Open Palm';
     }
@@ -246,13 +256,17 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
   };
 
   return (
-    <div className="relative w-full h-full bg-gray-900 flex items-center justify-center">
-      {loading && <span className="text-xs text-white absolute animate-pulse">Init Cam...</span>}
+    <div className="relative w-full h-full bg-gray-900 flex items-center justify-center rounded-lg overflow-hidden border border-white/20">
+      {loading && <span className="text-xs text-white absolute animate-pulse z-20">Init Cam...</span>}
       <video 
         ref={videoRef}
-        className="w-full h-full object-cover transform -scale-x-100 opacity-60 hover:opacity-100 transition-opacity"
+        className="absolute inset-0 w-full h-full object-cover transform -scale-x-100 opacity-60"
         playsInline
         muted
+      />
+      <canvas 
+        ref={canvasRef}
+        className="absolute inset-0 w-full h-full object-cover transform -scale-x-100 z-10"
       />
     </div>
   );
