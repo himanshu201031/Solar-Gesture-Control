@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from 'react';
 
 // Define minimal types locally since we aren't importing the module
@@ -20,7 +21,7 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
   const videoRef = useRef<HTMLVideoElement>(null);
   const [loading, setLoading] = useState(true);
   const lastGestureTimeRef = useRef<number>(0);
-  const gestureCooldown = 1000; // 1 second cooldown for "trigger" gestures
+  const gestureCooldown = 1000; 
   const requestRef = useRef<number>(0);
   const handsRef = useRef<any>(null); // Use any for the Hands instance
   
@@ -46,8 +47,8 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
     hands.setOptions({
       maxNumHands: 1,
       modelComplexity: 1,
-      minDetectionConfidence: 0.6, // Increased confidence
-      minTrackingConfidence: 0.6,
+      minDetectionConfidence: 0.7, // High confidence for better precision
+      minTrackingConfidence: 0.7,
     });
 
     hands.onResults((results: Results) => {
@@ -150,29 +151,39 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
     
     const now = Date.now();
 
-    if (finalGesture === 'Open Palm') {
+    // Debounce state-changing gestures
+    if (finalGesture !== 'None' && finalGesture !== 'Unknown') {
       if (now - lastGestureTimeRef.current > gestureCooldown) {
         onGestureDetected(finalGesture);
         lastGestureTimeRef.current = now;
+      } else if (finalGesture === 'Closed Fist' || finalGesture === 'Peace Sign') {
+        // Allow continuous detection for held states like Zoom if needed, 
+        // but for now we rely on the App.tsx state toggles.
+        // If we want re-triggering, we can remove the else check.
+        // Currently App.tsx handles state transitions, so continuous firing is okay but we limit it slightly.
+         onGestureDetected(finalGesture);
       }
     } else {
-      onGestureDetected(finalGesture);
+       onGestureDetected(finalGesture);
     }
   };
 
   const detectGesture = (landmarks: any[]): string => {
     // Landmarks: 0=Wrist
-    // Thumb: 1-4
-    // Index: 5-8
+    // Thumb: 1=CMC, 2=MCP, 3=IP, 4=Tip
+    // Index: 5=MCP, 6=PIP, 7=DIP, 8=Tip
     // Middle: 9-12
     // Ring: 13-16
     // Pinky: 17-20
 
-    // Helper: Is finger extended?
-    // Using simple Y check works well for upright hand
-    // Tip (idx 4,8,12,16,20) < PIP (idx 2,6,10,14,18)
     const isFingerExtended = (tipIdx: number, pipIdx: number) => {
+      // In MediaPipe (normalized), Y increases downwards.
+      // So Tip.y < Pip.y means the finger is pointing UP.
       return landmarks[tipIdx].y < landmarks[pipIdx].y;
+    };
+
+    const isFingerCurled = (tipIdx: number, mcpIdx: number) => {
+      return landmarks[tipIdx].y > landmarks[mcpIdx].y;
     };
 
     const indexUp = isFingerExtended(8, 6);
@@ -180,43 +191,58 @@ export const GestureCam: React.FC<GestureCamProps> = ({ onGestureDetected }) => 
     const ringUp = isFingerExtended(16, 14);
     const pinkyUp = isFingerExtended(20, 18);
     
-    // Thumb is trickier. Check if tip is far from index MCP (5)
-    // or if tip.x is "outside" compared to IP.
-    // Simple heuristic: Distance from Tip(4) to Pinky MCP(17) > Distance from IP(3) to Pinky MCP(17)
-    // This implies extension away from palm.
+    // Thumb Analysis
+    const thumbTip = landmarks[4];
+    const thumbIP = landmarks[3];
+    const thumbMCP = landmarks[2];
+    const indexMCP = landmarks[5]; // Reference point for width
+
+    // Vertical Check: Tip is higher than IP, IP higher than MCP
+    const thumbIsVertical = thumbTip.y < thumbIP.y && thumbIP.y < thumbMCP.y;
+    
+    // Proximity/Extension Check (Key for differentiating Fist vs Thumbs Up)
+    // Calculate distance between Thumb Tip and Index MCP
     const dist = (p1: any, p2: any) => Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
-    const thumbUp = dist(landmarks[4], landmarks[17]) > dist(landmarks[3], landmarks[17]);
+    
+    // Determine scale of hand to make threshold relative
+    const handScale = dist(landmarks[0], indexMCP); // Wrist to Index MCP
+    
+    const thumbIndexDist = dist(thumbTip, indexMCP);
+    
+    // If thumb tip is very far from index knuckle, it is extended OUT (Thumbs Up).
+    // If it is close, it is tucked or resting on fist (Closed Fist).
+    const isThumbExtendedOut = thumbIndexDist > (handScale * 0.4); 
 
-    const extendedFingersCount = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
-    const totalExtended = extendedFingersCount + (thumbUp ? 1 : 0);
-
-    // 1. Closed Fist
-    // All fingers curled. Thumb can be tucked or close to index.
-    if (!indexUp && !middleUp && !ringUp && !pinkyUp) {
-      // Check if fingers are truly curled tight (Tip close to wrist or MCP)
-      // We accept it as fist if 4 main fingers are down.
-      return 'Closed Fist';
+    // 1. Thumbs Up (Previous Planet)
+    // Thumb vertical AND extended away from hand. Fingers curled.
+    if (thumbIsVertical && isThumbExtendedOut && !indexUp && !middleUp && !ringUp && !pinkyUp) {
+      return 'Thumbs Up';
     }
 
-    // 2. Peace Sign (Victory)
+    // 2. Closed Fist (Zoom)
+    // No fingers up. 
+    // Thumb logic: 
+    // - EITHER not vertical 
+    // - OR vertical but tucked in tight (not extended out)
+    if (!indexUp && !middleUp && !ringUp && !pinkyUp) {
+       if (!thumbIsVertical || !isThumbExtendedOut) {
+         return 'Closed Fist';
+       }
+    }
+
+    // 3. Peace Sign (Reset)
     // Index and Middle UP. Ring and Pinky DOWN.
     if (indexUp && middleUp && !ringUp && !pinkyUp) {
       return 'Peace Sign';
     }
 
-    // 3. Open Palm
-    // All 5 fingers extended.
-    // We allow 4 fingers if thumb is questionable, but usually 5.
-    if (totalExtended === 5) {
-      return 'Open Palm';
-    }
-    
-    // Fallback for "Almost Open" (4 fingers up, thumb maybe hiding)
+    // 4. Open Palm (Next Planet)
+    // All 4 fingers up.
     if (indexUp && middleUp && ringUp && pinkyUp) {
       return 'Open Palm';
     }
 
-    return 'Unknown';
+    return 'None';
   };
 
   return (

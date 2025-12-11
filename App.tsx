@@ -1,33 +1,36 @@
+
 import React, { useState, useCallback } from 'react';
 import { Scene } from './components/Scene';
 import { GestureCam } from './components/GestureCam';
 import { UI } from './components/UI';
-import { AppState, PlanetType } from './types';
+import { AppState, PLANETS } from './types';
 
 const INITIAL_STATE: AppState = {
-  currentPlanetIndex: 0, // Starts at Sun (or Earth, depending on config)
+  currentPlanetIndex: 1, // Starts at Earth (Index 1) usually, but 0 is Sun now
   isZoomed: false,
   isFastSpin: false,
   gestureName: 'None'
 };
 
-// We will skip the Sun (index -1 effectively) for navigation, starting navigation at index 0 (Earth)
-// Let's define the planet order for navigation: Earth, Mars, Jupiter, Saturn.
-// Sun is just there visually.
-
 export default function App() {
   const [state, setState] = useState<AppState>(INITIAL_STATE);
+  const [isCameraActive, setIsCameraActive] = useState(false);
 
-  // Constants for Planet Navigation
-  // 0: Earth, 1: Mars, 2: Jupiter, 3: Saturn
-  const TOTAL_NAVIGABLE_PLANETS = 4;
+  const TOTAL_NAVIGABLE_PLANETS = PLANETS.length;
 
   const handleNextPlanet = useCallback(() => {
     setState(prev => ({
       ...prev,
       currentPlanetIndex: (prev.currentPlanetIndex + 1) % TOTAL_NAVIGABLE_PLANETS
     }));
-  }, []);
+  }, [TOTAL_NAVIGABLE_PLANETS]);
+
+  const handlePrevPlanet = useCallback(() => {
+    setState(prev => ({
+      ...prev,
+      currentPlanetIndex: (prev.currentPlanetIndex - 1 + TOTAL_NAVIGABLE_PLANETS) % TOTAL_NAVIGABLE_PLANETS
+    }));
+  }, [TOTAL_NAVIGABLE_PLANETS]);
 
   const handleZoomIn = useCallback(() => {
     setState(prev => {
@@ -48,12 +51,25 @@ export default function App() {
 
     if (gesture === 'Open Palm') {
       handleNextPlanet();
+    } else if (gesture === 'Thumbs Up') {
+      handlePrevPlanet();
     } else if (gesture === 'Closed Fist') {
       handleZoomIn();
     } else if (gesture === 'Peace Sign') {
       handleReset();
     }
-  }, [handleNextPlanet, handleZoomIn, handleReset]);
+  }, [handleNextPlanet, handlePrevPlanet, handleZoomIn, handleReset]);
+
+  const toggleCamera = () => {
+    setIsCameraActive(prev => {
+      const newState = !prev;
+      // If turning off, reset gesture state
+      if (!newState) {
+        setState(s => ({ ...s, gestureName: 'None' }));
+      }
+      return newState;
+    });
+  };
 
   return (
     <div className="relative w-screen h-screen bg-black overflow-hidden">
@@ -71,13 +87,18 @@ export default function App() {
         <UI 
           currentPlanetIndex={state.currentPlanetIndex}
           gestureName={state.gestureName}
+          isCameraActive={isCameraActive}
+          onToggleCamera={toggleCamera}
         />
       </div>
 
-      {/* Camera/Gesture Input Layer (Hidden or Miniaturized) */}
-      <div className="absolute bottom-4 right-4 z-20 w-32 h-24 rounded-lg overflow-hidden border border-white/20 shadow-lg bg-black/50 backdrop-blur-sm">
-        <GestureCam onGestureDetected={handleGestureDetected} />
-      </div>
+      {/* Camera/Gesture Input Layer */}
+      {/* Only render container if camera is active to avoid empty box */}
+      {isCameraActive && (
+        <div className="absolute bottom-4 right-4 z-20 w-32 h-24 rounded-lg overflow-hidden border border-white/20 shadow-lg bg-black/50 backdrop-blur-sm transition-all duration-500">
+          <GestureCam onGestureDetected={handleGestureDetected} />
+        </div>
+      )}
     </div>
   );
 }
